@@ -16,6 +16,10 @@ POLYMARKET_PROXY_ADDRESS = os.getenv("POLYMARKET_PROXY_ADDRESS", "")
 CHAIN_ID = int(os.getenv("CHAIN_ID", "137"))
 HOST = os.getenv("HOST") or "https://clob.polymarket.com"
 
+# Telegram notifications (optional - disabled when unset). CHAT_IDS is comma-separated.
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_IDS = [c.strip() for c in os.getenv("TELEGRAM_CHAT_IDS", "").split(",") if c.strip()]
+
 # Polygon RPC (balance checks)
 POLYGON_RPC_URL = os.getenv("POLYGON_RPC_URL") or "https://polygon-bor-rpc.publicnode.com"
 

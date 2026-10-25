@@ -75,3 +75,22 @@ def fetch_tokens(city: str, day: date | str | None = None, kind: str = "highest"
         })
 
     return {"slug": market_slug, "date": str(day), "buckets": buckets}
+
+
+def fetch_resolution(city: str, day: date | str, label: str, kind: str = "highest"):
+    """Final outcome of one bucket's YES: 1.0 (won), 0.0 (lost), or None if not resolved yet."""
+    if isinstance(day, str):
+        day = date.fromisoformat(day)
+    try:
+        resp = requests.get(GAMMA_API, params={"slug": build_slug(city, day, kind)}, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        evt = data[0] if isinstance(data, list) else data
+    except Exception:
+        return None
+    for m in evt.get("markets", []):
+        if m.get("groupItemTitle") == label and m.get("closed") and m.get("umaResolutionStatus") == "resolved":
+            prices = _json_list(m.get("outcomePrices"))
+            if prices and float(prices[0]) in (0.0, 1.0):
+                return float(prices[0])
+    return None

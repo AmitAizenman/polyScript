@@ -3,6 +3,7 @@ from decimal import Decimal, ROUND_FLOOR
 from polymarket import SecureClient
 
 import constants
+from util.telegram_notifier import notify_background
 
 MIN_SHARES = 5.0
 
@@ -65,12 +66,17 @@ def _min_shares(client, token_id):
         return MIN_SHARES
 
 
-def _finish(label, resp):
-    """Print the outcome of an order call and return the response dict."""
+def _finish(label, resp, token_id, side, desc):
+    """Print and Telegram-notify the outcome of an order call; returns the response dict."""
+    tag = f"{label} | ...{str(token_id)[-6:]} | {desc}"
     if resp.get("success"):
         print(f"✅ {label} OK! Order ID: {resp.get('orderID')} ({resp.get('status')})")
+        making, taking = resp.get("making_amount"), resp.get("taking_amount")
+        fill = f"spent ${making}, got {taking} shares" if side == "BUY" else f"sold {making} shares for ${taking}"
+        notify_background(f"✅ {tag}\n{resp.get('status')}: {fill}\nOrder {resp.get('orderID')}")
     else:
         print(f"❌ {label} failed: {resp}")
+        notify_background(f"❌ {tag}\n{resp.get('errorMsg')}")
     return resp
 
 
@@ -108,10 +114,9 @@ def market_buy_fak(token_id, cash_amount, max_price=None):
             max_price=price_cap,
             order_type="FAK",
         ))
-        return _finish("Market buy", resp)
+        return _finish("Market buy FAK", resp, token_id, "BUY", f"${cash_amount}, max {price_cap}")
     except Exception as e:
-        print(f"❌ Error in market_buy_fak: {e}")
-        return {"success": False, "errorMsg": f"exception: {e}"}
+        return _finish("Market buy FAK", {"success": False, "errorMsg": f"exception: {e}"}, token_id, "BUY", f"${cash_amount}, max {max_price}")
 
 
 def limit_buy(token_id, limit_price, cash_to_spend):
@@ -129,10 +134,9 @@ def limit_buy(token_id, limit_price, cash_to_spend):
         resp = _to_dict(client.place_limit_order(
             asset_id=token_id, price=limit_price, size=shares, side="BUY"
         ))
-        return _finish("Limit buy", resp)
+        return _finish("Limit buy", resp, token_id, "BUY", f"{shares} @ {limit_price}")
     except Exception as e:
-        print(f"Execution Error: {e}")
-        return {"success": False, "errorMsg": f"exception: {e}"}
+        return _finish("Limit buy", {"success": False, "errorMsg": f"exception: {e}"}, token_id, "BUY", f"${cash_to_spend} @ {limit_price}")
 
 
 # ==========================================
@@ -164,10 +168,9 @@ def market_sell_fak(token_id, shares_to_sell):
         resp = _to_dict(client.place_market_order(
             asset_id=token_id, side="SELL", shares=shares, min_price=sell_price, order_type="FAK"
         ))
-        return _finish("Market sell", resp)
+        return _finish("Market sell FAK", resp, token_id, "SELL", f"{shares} shares, min {sell_price}")
     except Exception as e:
-        print(f"❌ Market sell error: {e}")
-        return {"success": False, "errorMsg": f"exception: {e}"}
+        return _finish("Market sell FAK", {"success": False, "errorMsg": f"exception: {e}"}, token_id, "SELL", f"{shares_to_sell} shares")
 
 
 def limit_sell(token_id, limit_price, shares_to_sell):
@@ -185,7 +188,6 @@ def limit_sell(token_id, limit_price, shares_to_sell):
         resp = _to_dict(client.place_limit_order(
             asset_id=token_id, price=limit_price, size=shares, side="SELL"
         ))
-        return _finish("Limit sell", resp)
+        return _finish("Limit sell", resp, token_id, "SELL", f"{shares} @ {limit_price}")
     except Exception as e:
-        print(f"Execution Error: {e}")
-        return {"success": False, "errorMsg": f"exception: {e}"}
+        return _finish("Limit sell", {"success": False, "errorMsg": f"exception: {e}"}, token_id, "SELL", f"{shares_to_sell} @ {limit_price}")
