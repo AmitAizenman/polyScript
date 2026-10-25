@@ -1,6 +1,6 @@
 """City slugs, units and timezones for Polymarket weather markets."""
 
-# ── CITIES (all 41) ──
+# ── CITIES (all 49) ──
 CITIES = [
     "london", "seoul", "paris", "chicago", "toronto",
     "miami", "sao-paulo", "buenos-aires", "dallas", "seattle", "atlanta",
@@ -8,8 +8,10 @@ CITIES = [
     "nyc", "istanbul", "wellington", "shenzhen", "hong-kong",
     "chongqing", "beijing", "ankara", "wuhan", "taipei",
     "amsterdam", "austin", "chengdu", "denver", "helsinki",
-    "houston", "jakarta", "kuala-lumpur", "los-angeles", "madrid",
+    "houston", "kuala-lumpur", "los-angeles", "madrid",
     "mexico-city", "moscow", "munich", "san-francisco", "tel-aviv", "warsaw", "milan",
+    "lucknow", "cape-town", "qingdao", "guangzhou", "busan",
+    "karachi", "jeddah", "manila", "panama-city",
 ]
 
 # ── FAHRENHEIT CITIES ──
@@ -52,7 +54,6 @@ CITY_TIMEZONES = {
     "denver":       "America/Denver",
     "helsinki":     "Europe/Helsinki",
     "houston":      "America/Chicago",
-    "jakarta":      "Asia/Jakarta",
     "kuala-lumpur": "Asia/Kuala_Lumpur",
     "los-angeles":  "America/Los_Angeles",
     "madrid":       "Europe/Madrid",
@@ -63,4 +64,13 @@ CITY_TIMEZONES = {
     "tel-aviv":     "Asia/Jerusalem",
     "warsaw":       "Europe/Warsaw",
     "milan":        "Europe/Rome",
+    "lucknow":      "Asia/Kolkata",
+    "cape-town":    "Africa/Johannesburg",
+    "qingdao":      "Asia/Shanghai",
+    "guangzhou":    "Asia/Shanghai",
+    "busan":        "Asia/Seoul",
+    "karachi":      "Asia/Karachi",
+    "jeddah":       "Asia/Riyadh",
+    "manila":       "Asia/Manila",
+    "panama-city":  "America/Panama",
 }
