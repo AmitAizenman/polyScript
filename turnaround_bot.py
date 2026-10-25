@@ -9,9 +9,11 @@ Run:  python turnaround_bot.py
 """
 import json
 import logging
+import re
 import signal
 import sys
 import time
+import traceback
 from logging.handlers import RotatingFileHandler
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -37,15 +39,56 @@ MAX_BUY_ATTEMPTS = 3         # per city per day, only counted when the order did
 SELL_RETRIES = 4             # fresh shares can take a moment to settle before they can be sold
 SELL_RETRY_DELAY = 2
 DUST = Decimal("0.01")       # share amounts below this count as zero
+ALERT_COOLDOWN = 600         # seconds: the same alert is sent at most this often
+FETCH_ALERT_MIN_CITIES = 3   # alert when this many cities fail to fetch in one scan
 
 STATE_PATH = Path(__file__).parent / "data" / ("state_live.json" if constants.LIVE_TRADING else "state_dry.json")
+COOLDOWN_PATH = Path(__file__).parent / "data" / "alert_cooldown.json"   # only used by crash alerts (survive restarts)
 LOG_PATH = Path(__file__).parent / "data" / "logs" / "bot.log"   # in the mounted volume: survives redeploys
 D = Decimal
 stop_requested = False
+_last_alert = {}             # where -> time of the last Telegram alert
+_suppressed = {}             # where -> alerts skipped since then
+_SECRET = re.compile(r"0x[0-9a-fA-F]{64}|\d{8,}:AA[\w-]{30,}")   # private keys, bot tokens
 
 
 def log(msg):
     print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def redact(text):
+    return _SECRET.sub("<redacted>", text)
+
+
+def alert_error(where, exc=None, detail="", cooldown=ALERT_COOLDOWN, persist=False):
+    """Telegram an error, at most once per cooldown per `where`: a loop that keeps failing would
+    otherwise message every few seconds. persist=True keeps the cooldown across restarts (crash loops)."""
+    now = time.time()
+    if persist:
+        try:
+            _last_alert.update(json.loads(COOLDOWN_PATH.read_text()))
+        except (OSError, ValueError):
+            pass
+    if now - _last_alert.get(where, 0) < cooldown:
+        _suppressed[where] = _suppressed.get(where, 0) + 1
+        return
+    lines = [f"🚨 {where} ({'LIVE' if constants.LIVE_TRADING else 'DRY RUN'})"]
+    if exc is not None:
+        lines.append(f"{type(exc).__name__}: {exc}")
+        frames = traceback.extract_tb(exc.__traceback__)[-3:]
+        lines += [f"  at {Path(f.filename).name}:{f.lineno} in {f.name}" for f in frames]
+    if detail:
+        lines.append(detail)
+    if _suppressed.get(where):
+        lines.append(f"(+{_suppressed.pop(where)} similar alerts suppressed)")
+    notify_sync(redact("\n".join(lines))[:1500])
+    _last_alert[where] = now
+    if persist:
+        try:
+            COOLDOWN_PATH.parent.mkdir(exist_ok=True)
+            COOLDOWN_PATH.write_text(json.dumps(_last_alert))
+        except OSError:
+            pass
 
 
 def tlog(key, trade, event, **kw):
@@ -254,18 +297,35 @@ def check_resolutions(state):
 # ==========================================
 def scan(tracker, state, pool):
     active = [c for c in CITIES if in_watch_window(c)]
+    failed = []
     for city, res in zip(active, pool.map(fetch_tokens, active)):
         if "error" in res:
             log(f"{city}: {res['error']}")
+            failed.append((city, res["error"]))
             if "429" in res["error"]:
                 time.sleep(5)
             continue
-        if not constants.LIVE_TRADING:
-            paper_sells(state, city, res["date"], res["buckets"])
-        sig = tracker.check(city, res["date"], res["buckets"])
-        if sig:
-            handle_signal(sig, state, lambda: save_state(state, tracker))
+        try:  # one city's failure must not stop the others
+            if not constants.LIVE_TRADING:
+                paper_sells(state, city, res["date"], res["buckets"])
+            sig = tracker.check(city, res["date"], res["buckets"])
+            if sig:
+                handle_signal(sig, state, lambda: save_state(state, tracker))
+        except Exception as e:
+            log(f"{city}: {type(e).__name__}: {e}")
+            alert_error(f"{city}: error while handling the market", e)
+    if len(failed) >= FETCH_ALERT_MIN_CITIES:
+        alert_error("fetching markets", detail=f"{len(failed)}/{len(active)} cities failed, e.g. {failed[0][0]}: {failed[0][1]}")
     return len(active)
+
+
+def step(name, fn):
+    """Run one part of the loop; a failure is logged and alerted, and the other parts still run."""
+    try:
+        fn()
+    except Exception as e:
+        log(f"{name} error: {type(e).__name__}: {e}")
+        alert_error(name, e)
 
 
 class _Tee:
@@ -321,17 +381,14 @@ def main():
     last_sell_check = last_resolution_check = 0
     with ThreadPoolExecutor(FETCH_WORKERS) as pool:
         while not stop_requested:
-            try:
-                scan(tracker, state, pool)
-                if constants.LIVE_TRADING and time.time() - last_sell_check > SELL_CHECK_INTERVAL:
-                    check_sells(state)
-                    last_sell_check = time.time()
-                if time.time() - last_resolution_check > RESOLUTION_INTERVAL:
-                    check_resolutions(state)
-                    last_resolution_check = time.time()
-                save_state(state, tracker)
-            except Exception as e:
-                log(f"loop error: {type(e).__name__}: {e}")
+            step("scan", lambda: scan(tracker, state, pool))
+            if constants.LIVE_TRADING and time.time() - last_sell_check > SELL_CHECK_INTERVAL:
+                step("checking open sells", lambda: check_sells(state))
+                last_sell_check = time.time()
+            if time.time() - last_resolution_check > RESOLUTION_INTERVAL:
+                step("checking market resolutions", lambda: check_resolutions(state))
+                last_resolution_check = time.time()
+            step("saving state", lambda: save_state(state, tracker))
             for _ in range(POLL_INTERVAL * 10):  # sleep in slices so a stop request is honoured quickly
                 if stop_requested:
                     break
@@ -340,4 +397,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        log(f"FATAL: {type(e).__name__}: {e}")
+        alert_error("FATAL: bot crashed and stopped", e, persist=True)   # docker restarts it; don't spam a crash loop
+        raise
