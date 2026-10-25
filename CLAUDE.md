@@ -47,6 +47,20 @@ There is no linter or formatter configured.
 
 `.env` (gitignored) holds a live wallet key and the Telegram bot token. Never print or echo its values (mask them when inspecting), and use obviously fake values in tests.
 
-## Deploy
+## Infrastructure (as built, 2026-10-25)
 
-Merging a PR into `main` runs `.github/workflows/deploy.yml`: tests → build image → Artifact Registry → swap the container on the GCP VM `polyscript-bot` (zone `europe-west6-a`) over IAP SSH using Workload Identity. Secrets live only in `/opt/polyscript/.env` on the VM; `/opt/polyscript/data` is a mounted volume, so state, trade CSVs and logs survive deploys. The bot handles SIGTERM by finishing its current cycle. One-time setup, rollback and log commands are in `docs/DEPLOY.md`.
+**Deploy flow.** Merging a PR into `main` runs `.github/workflows/deploy.yml`: tests → build image → Artifact Registry → swap the container on the VM over IAP SSH, authenticated with Workload Identity (no stored GCP key). The bot handles SIGTERM by finishing its current cycle. `docs/DEPLOY.md` has the generic one-time setup, rollback and log commands.
+
+**GCP** (a separate Google account/project named "polyScripts"; `gcloud auth list` may show the wrong account active, so run `gcloud projects list` to confirm you can see it, and pass `--project=<id>` instead of changing the config; the id is in `gh variable list --repo AmitAizenman/polyScript`):
+- VM `polyscript-bot`: e2-micro (1 GB), Debian 12, zone `europe-west6-a` (Zurich), Docker installed, container `polyscript`. Docker needs `sudo`.
+- Secrets only in `/opt/polyscript/.env` on the VM (root, mode 600); `/opt/polyscript/data` is the mounted volume (state, trade CSVs, `logs/bot.log`) and must not be deleted on redeploy.
+- Artifact Registry repo `polyscript` (europe-west4); deployer service account `polyscript-deployer`; Workload Identity pool `github-pool` / provider `github-provider`, restricted to the repo `AmitAizenman/polyScript`.
+- Firewall: `allow-iap-ssh` exists. The default `default-allow-ssh` and `default-allow-rdp` rules are still open to `0.0.0.0/0` and should be deleted (IAP SSH works).
+- Connect: `gcloud compute ssh polyscript-bot --zone=europe-west6-a --project=<id> --tunnel-through-iap`. Bot log: `sudo tail -f /opt/polyscript/data/logs/bot.log` (quiet is normal: it only logs events). Container: `sudo docker ps`, `sudo docker logs polyscript`.
+- Why Zurich: Polymarket's origin is AWS London. Measured median `/book` latency from europe-west6 32 ms, europe-southwest1 40, europe-north2 46, europe-north1 48 (all passed the geoblock check); europe-west4 (Netherlands) is reported `blocked: true`. Cost is about $10-12/month.
+
+**GitHub:** repo `AmitAizenman/polyScript`. The workflow reads repository *variables* (not secrets): `GCP_PROJECT_ID`, `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_VM_NAME`, `GCP_ZONE`. `gh` is logged in as the repo owner. Changing the VM means updating `GCP_VM_NAME`/`GCP_ZONE`.
+
+**Telegram:** bot `@polyScriptBot`. Env vars `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_IDS` (comma-separated) in both the local `.env` and the VM's `.env`; with either empty, notifications are silently disabled. A new chat id appears in `https://api.telegram.org/bot<token>/getUpdates` after messaging the bot. Messages: start-up, every order (from `auto_buyer._finish`), the turnaround plan, each sell fill, trade closed with P&L, skips, and 🚨 error alerts (`alert_error`: rate-limited per source, secrets redacted, crash cooldown persisted in `data/alert_cooldown.json`).
+
+**Known gaps:** nothing redeems winning shares; no heartbeat (a dead VM or OOM kill sends no alert); the order message for a *resting* limit sell reads like a fill ("sold 0 shares for $0"); the bot has only run in dry-run mode so far (`LIVE_TRADING=0` on the VM).
