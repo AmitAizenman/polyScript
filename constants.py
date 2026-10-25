@@ -14,10 +14,10 @@ load_dotenv()
 WALLET_KEY = os.getenv("WALLET_KEY", "")
 POLYMARKET_PROXY_ADDRESS = os.getenv("POLYMARKET_PROXY_ADDRESS", "")
 CHAIN_ID = int(os.getenv("CHAIN_ID", "137"))
-HOST = os.getenv("HOST", "https://clob.polymarket.com")
+HOST = os.getenv("HOST") or "https://clob.polymarket.com"
 
 # Polygon RPC (balance checks)
-POLYGON_RPC_URL = os.getenv("POLYGON_RPC_URL", "https://polygon-bor-rpc.publicnode.com")
+POLYGON_RPC_URL = os.getenv("POLYGON_RPC_URL") or "https://polygon-bor-rpc.publicnode.com"
 
 # PostgreSQL (optional - persistence degrades gracefully if unset)
 DATABASE_URL = os.getenv("DATABASE_URL", "")

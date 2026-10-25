@@ -1,12 +1,11 @@
 import requests
+from polymarket import PublicClient
 
 import constants
 
 # pUSD is Polymarket's CLOB V2 collateral token (replaced direct USDC use).
 PUSD_CONTRACT = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB"
 RPC_URL = constants.POLYGON_RPC_URL
-POSITIONS_URL = "https://data-api.polymarket.com/positions"
-VALUE_URL = "https://data-api.polymarket.com/value"
 def get_cash_balance(address):
     """Checks pUSD (Polymarket collateral) on Polygon with strict type checking."""
     clean_address = address.lower().replace("0x", "")
@@ -59,13 +58,10 @@ def get_cash_balance(address):
 
 
 def get_portfolio_positions(address):
-    """Fetches active positions from the Polymarket Data API."""
+    """Fetches all open positions (Data API v2, paginated) for a wallet."""
     try:
-        response = requests.get(POSITIONS_URL, params={"user": address}, timeout=10)
-        if response.status_code == 200:
-            return response.json()
-        print(f"⚠️ API Error: {response.status_code}")
-        return []
+        with PublicClient() as client:
+            return list(client.list_positions(user=address).iter_items())
     except Exception as e:
         print(f"Error fetching positions: {e}")
         return []
@@ -75,4 +71,4 @@ def get_total_equity(address):
     """Cash + current value of all active positions."""
     cash = get_cash_balance(address)
     positions = get_portfolio_positions(address)
-    return cash + sum(float(p.get("currentValue", 0)) for p in positions or [])
+    return cash + sum(float(p.current_value) for p in positions)
