@@ -316,3 +316,96 @@ def test_console_output_is_persisted_to_the_rotating_log(monkeypatch, tmp_path):
     logging.getLogger("turnaround_bot.file").handlers[0].flush()
     text = (tmp_path / "logs" / "bot.log").read_text()
     assert "Market buy OK" in text and "scanning" in text and "without newline" not in text
+
+
+# ── error alerts ──
+@pytest.fixture
+def alerts(monkeypatch, tmp_path):
+    sent = []
+    monkeypatch.setattr(bot, "notify_sync", lambda m: sent.append(m))
+    monkeypatch.setattr(bot, "_last_alert", {})
+    monkeypatch.setattr(bot, "_suppressed", {})
+    monkeypatch.setattr(bot, "COOLDOWN_PATH", tmp_path / "cooldown.json")
+    return sent
+
+
+def boom():
+    raise ValueError("bad thing")
+
+
+def test_alert_has_type_message_and_location(alerts):
+    try:
+        boom()
+    except ValueError as e:
+        bot.alert_error("scan", e)
+    assert len(alerts) == 1
+    assert "🚨 scan" in alerts[0] and "ValueError: bad thing" in alerts[0] and "in boom" in alerts[0]
+
+
+def test_alert_never_leaks_keys_or_tokens(alerts):
+    key = "0x" + "ab" * 32
+    token = "1234567890:AA" + "x" * 35        # fake, same shape as a bot token
+    bot.alert_error("x", RuntimeError(f"failed with {key} and {token}"), detail=f"url=/bot{token}/send")
+    assert key not in alerts[0] and token not in alerts[0] and alerts[0].count("<redacted>") == 3
+
+
+def test_same_alert_is_rate_limited_then_reports_suppressed_count(alerts, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(bot.time, "time", lambda: now[0])
+    for _ in range(5):
+        bot.alert_error("scan", ValueError("x"))
+    assert len(alerts) == 1
+    bot.alert_error("other place", ValueError("y"))                      # different source: not limited
+    assert len(alerts) == 2
+    now[0] += bot.ALERT_COOLDOWN + 1
+    bot.alert_error("scan", ValueError("x"))
+    assert len(alerts) == 3 and "+4 similar alerts suppressed" in alerts[2]
+
+
+def test_crash_alert_cooldown_survives_restarts(alerts, monkeypatch):
+    bot.alert_error("FATAL", ValueError("x"), persist=True)
+    monkeypatch.setattr(bot, "_last_alert", {})                          # new process after a docker restart
+    bot.alert_error("FATAL", ValueError("x"), persist=True)
+    assert len(alerts) == 1
+
+
+def test_one_failing_city_does_not_stop_the_others(alerts, monkeypatch):
+    monkeypatch.setattr(bot.constants, "LIVE_TRADING", False)
+    monkeypatch.setattr(bot, "CITIES", ["tokyo", "seoul", "taipei"])
+    monkeypatch.setattr(bot, "in_watch_window", lambda c: True)
+    monkeypatch.setattr(bot, "fetch_tokens", lambda c: {"date": "2026-10-25", "buckets": book(0.2, 0.6)})
+    seen = []
+
+    class Tracker:
+        def check(self, city, date, buckets):
+            seen.append(city)
+            if city == "seoul":
+                raise ValueError("broken")
+
+    class Pool:
+        def map(self, fn, items):
+            return [fn(i) for i in items]
+
+    bot.scan(Tracker(), {"trades": {}}, Pool())
+    assert seen == ["tokyo", "seoul", "taipei"] and len(alerts) == 1 and "seoul" in alerts[0]
+
+
+def test_fetch_failures_alert_once_when_many_cities_fail(alerts, monkeypatch):
+    monkeypatch.setattr(bot, "CITIES", ["tokyo", "seoul", "taipei", "manila"])
+    monkeypatch.setattr(bot, "in_watch_window", lambda c: True)
+    monkeypatch.setattr(bot, "fetch_tokens", lambda c: {"error": "HTTP 503"})
+
+    class Pool:
+        def map(self, fn, items):
+            return [fn(i) for i in items]
+
+    for _ in range(3):
+        bot.scan(None, {"trades": {}}, Pool())
+    assert len(alerts) == 1 and "4/4 cities failed" in alerts[0] and "HTTP 503" in alerts[0]
+
+
+def test_one_failing_loop_step_does_not_skip_the_others(alerts):
+    ran = []
+    bot.step("scan", boom)
+    bot.step("checking market resolutions", lambda: ran.append("resolutions"))
+    assert ran == ["resolutions"] and "🚨 scan" in alerts[0]
