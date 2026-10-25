@@ -8,7 +8,11 @@ unsold shares are then settled at the resolution payout (win = $1 each, loss = $
 Run:  python turnaround_bot.py
 """
 import json
+import logging
+import signal
+import sys
 import time
+from logging.handlers import RotatingFileHandler
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
@@ -35,7 +39,9 @@ SELL_RETRY_DELAY = 2
 DUST = Decimal("0.01")       # share amounts below this count as zero
 
 STATE_PATH = Path(__file__).parent / "data" / ("state_live.json" if constants.LIVE_TRADING else "state_dry.json")
+LOG_PATH = Path(__file__).parent / "data" / "logs" / "bot.log"   # in the mounted volume: survives redeploys
 D = Decimal
+stop_requested = False
 
 
 def log(msg):
@@ -262,9 +268,51 @@ def scan(tracker, state, pool):
     return len(active)
 
 
+class _Tee:
+    """Copy everything printed (by this bot and by auto_buyer etc.) into the rotating log file."""
+
+    def __init__(self, stream, logger):
+        self.stream, self.logger, self.buf = stream, logger, ""
+
+    def write(self, text):
+        self.stream.write(text)
+        self.buf += text
+        *lines, self.buf = self.buf.split("\n")
+        for line in lines:
+            if line.strip():
+                self.logger.info(line)
+
+    def flush(self):
+        self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def setup_file_logging():
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(LOG_PATH, maxBytes=5_000_000, backupCount=10, encoding="utf-8")  # ~55 MB max
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    logger = logging.getLogger("turnaround_bot.file")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    logger.addHandler(handler)
+    sys.stdout, sys.stderr = _Tee(sys.stdout, logger), _Tee(sys.stderr, logger)
+
+
+def request_stop(signum, frame):
+    """docker stop / deploys send SIGTERM: finish the current cycle (never cut a trade in half) and exit."""
+    global stop_requested
+    stop_requested = True
+    log("stop requested, finishing the current cycle...")
+
+
 def main():
+    setup_file_logging()
     if constants.LIVE_TRADING:
         constants.validate_trading_config()
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
     state = load_state()
     tracker = LeaderTracker(state.get("leaders", {}))
     mode = "LIVE" if constants.LIVE_TRADING else "DRY RUN"
@@ -272,7 +320,7 @@ def main():
     log(f"started ({mode}), state: {STATE_PATH}")
     last_sell_check = last_resolution_check = 0
     with ThreadPoolExecutor(FETCH_WORKERS) as pool:
-        while True:
+        while not stop_requested:
             try:
                 scan(tracker, state, pool)
                 if constants.LIVE_TRADING and time.time() - last_sell_check > SELL_CHECK_INTERVAL:
@@ -284,7 +332,11 @@ def main():
                 save_state(state, tracker)
             except Exception as e:
                 log(f"loop error: {type(e).__name__}: {e}")
-            time.sleep(POLL_INTERVAL)
+            for _ in range(POLL_INTERVAL * 10):  # sleep in slices so a stop request is honoured quickly
+                if stop_requested:
+                    break
+                time.sleep(0.1)
+    log("stopped")
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
 polymarket-client==0.14.0
 requests==2.32.5
 python-dotenv==1.2.1
+tzdata==2026.5
