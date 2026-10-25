@@ -302,3 +302,17 @@ def test_summary_reports_pnl(env, monkeypatch):
     bot.check_sells(state)
     out = trade_log.summary(True)
     assert "1 closed trades, 0 open" in out and "realized P&L $+0.52" in out and "1W/0L" in out
+
+
+def test_console_output_is_persisted_to_the_rotating_log(monkeypatch, tmp_path):
+    import io, logging, sys
+    monkeypatch.setattr(bot, "LOG_PATH", tmp_path / "logs" / "bot.log")
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    bot.setup_file_logging()
+    print("✅ Market buy OK! Order ID: 0xabc")                 # e.g. from auto_buyer, not from bot.log()
+    bot.log("scanning")
+    print("partial line without newline", end="")
+    logging.getLogger("turnaround_bot.file").handlers[0].flush()
+    text = (tmp_path / "logs" / "bot.log").read_text()
+    assert "Market buy OK" in text and "scanning" in text and "without newline" not in text

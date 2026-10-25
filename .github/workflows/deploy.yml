@@ -1,0 +1,89 @@
+name: Deploy to GCP
+
+# Runs when a PR is merged into main (or by hand from the Actions tab).
+# One-time GCP setup and the repository variables it needs: docs/DEPLOY.md
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+    paths-ignore:
+      - '**.md'
+      - 'tests/**'
+      - 'tools/**'
+      - 'docs/**'
+      - '.github/**'
+  workflow_dispatch:
+
+env:
+  GCP_REGION: europe-west4
+  ARTIFACT_REPO: polyscript
+  IMAGE_NAME: polyscript
+  CONTAINER_NAME: polyscript
+  VM_DIR: /opt/polyscript
+
+jobs:
+  test:
+    if: github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest tests -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    # Never run two deploys at once, and never cancel one halfway through a container swap.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write   # Workload Identity Federation: no long-lived GCP key stored in GitHub
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name
+        run: echo "IMAGE=${GCP_REGION}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${ARTIFACT_REPO}/${IMAGE_NAME}" >> "$GITHUB_ENV"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push image
+        run: |
+          gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+          docker build -t "${IMAGE}:latest" -t "${IMAGE}:${GITHUB_SHA}" .
+          docker push "${IMAGE}:latest"
+          docker push "${IMAGE}:${GITHUB_SHA}"
+
+      - name: Deploy to VM
+        run: |
+          # The VM's own scopes cannot read Artifact Registry, so hand it a short-lived token over stdin
+          # (never in the command line) just for this pull. The deploy user needs sudo for docker.
+          gcloud auth print-access-token | gcloud compute ssh "${{ vars.GCP_VM_NAME }}" \
+            --zone="${{ vars.GCP_ZONE || 'europe-west4-a' }}" \
+            --project="${{ vars.GCP_PROJECT_ID }}" \
+            --tunnel-through-iap --quiet \
+            --command "set -e
+              sudo docker login -u oauth2accesstoken --password-stdin ${GCP_REGION}-docker.pkg.dev
+              sudo docker pull ${IMAGE}:latest
+              sudo docker logout ${GCP_REGION}-docker.pkg.dev
+              # SIGTERM lets the bot finish its current cycle; give it time before docker kills it
+              sudo docker stop --time 60 ${CONTAINER_NAME} 2>/dev/null || true
+              sudo docker rm ${CONTAINER_NAME} 2>/dev/null || true
+              sudo docker run -d --name ${CONTAINER_NAME} --restart unless-stopped \
+                --env-file ${VM_DIR}/.env \
+                -v ${VM_DIR}/data:/app/data \
+                ${IMAGE}:latest
+              sudo docker image prune -f
+              sleep 5
+              sudo docker ps --filter name=${CONTAINER_NAME} --format '{{.Names}}: {{.Status}}'
+              sudo docker logs --tail 15 ${CONTAINER_NAME}"

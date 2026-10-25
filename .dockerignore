@@ -1,0 +1,15 @@
+# Secrets and local state must never be baked into the image
+.env
+.env.*
+!.env.example
+*.session
+data/
+.git/
+.github/
+.venv/
+.idea/
+__pycache__/
+tests/
+tools/
+docs/
+*.md
