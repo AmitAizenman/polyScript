@@ -14,6 +14,13 @@ def book(*prices):
     return [{"label": f"{20 + i}°C", "yes_price": p, "yes_token": f"tok{i}"} for i, p in enumerate(prices)]
 
 
+@pytest.fixture(autouse=True)
+def two_scans(request, monkeypatch):
+    # the tracker tests below exercise the confirmation logic; the default is 0 (see test_no_scans_*)
+    if "no_scans" not in request.node.name:
+        monkeypatch.setattr(t, "CONFIRM_SCANS", 2)
+
+
 def run(tracker, *snapshots):
     return [tracker.check("nyc", "2026-10-25", book(*s)) for s in snapshots]
 
@@ -54,6 +61,19 @@ def test_leader_changing_again_cancels_pending():
 def test_one_signal_per_confirmation_not_every_scan():
     out = run(t.LeaderTracker(), (0.2, 0.6, 0.1), (0.1, 0.3, 0.6), (0.1, 0.3, 0.6), (0.1, 0.3, 0.6), (0.1, 0.3, 0.6))
     assert sum(1 for s in out if s) == 1
+
+
+def test_no_scans_fires_on_first_sight():
+    assert t.CONFIRM_SCANS == 0
+    tr = t.LeaderTracker()
+    out = run(tr, (0.2, 0.6, 0.1), (0.1, 0.3, 0.6), (0.1, 0.3, 0.6))
+    assert out[0] is None and out[2] is None
+    assert out[1]["new_leader"] == "22°C" and out[1]["prev_leader"] == "21°C"
+    assert tr.data["nyc|2026-10-25"]["leader"] == "22°C"
+
+
+def test_no_scans_still_requires_min_gap():
+    assert not any(run(t.LeaderTracker(), (0.2, 0.6, 0.1), (0.1, 0.5, 0.55)))
 
 
 # ── sell target ──
