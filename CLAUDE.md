@@ -23,7 +23,7 @@ There is no linter or formatter configured.
 
 ## Architecture
 
-- `turnaround.py` — the strategy rules, pure functions/classes with no I/O: `LeaderTracker` (turnaround detection: new leader, gap >= 10 points over the runner-up, held for 2 scans), `book_check` (decides from the **live order book**), `sell_target`, the 16:30 watch window. All tunables are constants at the top.
+- `turnaround.py` — the strategy rules, pure functions/classes with no I/O: `LeaderTracker` (turnaround detection: new leader, gap >= 10 points over the runner-up, held for `CONFIRM_SCANS` scans, currently 0 = fire at once), `book_check` (decides from the **live order book**), `sell_target`, the 16:30 watch window. All tunables are constants at the top.
 - `turnaround_bot.py` — the runtime loop around it. `scan` fetches every city past 16:30 local time (in parallel) → `LeaderTracker.check` → `handle_signal` (book check → `record_buy` → `place_sell`). Each loop iteration also runs `check_sells` (live only), `paper_sells` (dry run only) and `check_resolutions`. Each part runs inside `step()` so one failure doesn't stop the rest, and `alert_error` sends rate-limited Telegram alerts.
 - `util/auto_buyer.py` — the four order functions (`market_buy_fak`, `limit_buy`, `market_sell_fak`, `limit_sell`) on top of `polymarket-client`'s `SecureClient`. Each returns `{"success", "orderID", "status", "making_amount", "taking_amount", "errorMsg"}` and sends its own Telegram message via `_finish`.
 - `util/token_getter.py` — Gamma API: `fetch_tokens` (buckets + YES/NO token ids for a city's *local* date) and `fetch_resolution` (1.0 / 0.0 / None once the market is resolved).

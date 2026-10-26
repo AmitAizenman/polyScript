@@ -2,7 +2,8 @@
 
 For each city and local date we track the leading bucket (highest YES price). A turnaround is a
 different bucket taking over the lead while it leads the runner-up by at least MIN_GAP, and holding
-that lead for CONFIRM_SCANS further scans without its price dropping. Same rules as PolyKesef.
+that lead for CONFIRM_SCANS further scans without its price dropping (0 = fire on first sight).
+Same rules as PolyKesef, except that CONFIRM_SCANS is 0 here.
 """
 from datetime import datetime, time
 from decimal import Decimal, ROUND_CEILING
@@ -13,7 +14,7 @@ from util.cities import CITY_TIMEZONES
 # ── STRATEGY ──
 WATCH_FROM = time(16, 30)      # local time: record the baseline leader, then watch for a turnaround
 MIN_GAP = 0.10                 # new leader must lead the runner-up by >= 10 points
-CONFIRM_SCANS = 2              # scans the new leader must hold (price not dropping) before we act
+CONFIRM_SCANS = 0              # scans the new leader must hold (price not dropping) before we act; 0 = act at once
 MAX_YES_PRICE = 0.90           # skip when YES is above this: the +10% target would not be reachable
 BET_USD = 5.0
 PROFIT_TARGET = Decimal("1.10")
@@ -49,6 +50,19 @@ class LeaderTracker:
     def key(city, date):
         return f"{city}|{date}"
 
+    @staticmethod
+    def _signal(rec, city, date, leader, runner_up, gap, prev_leader, prev_pct):
+        rec["leader"], rec["leader_pct"] = leader["label"], leader["yes_price"]
+        return {
+            "city": city, "date": date,
+            "prev_leader": prev_leader, "prev_pct": prev_pct,
+            "new_leader": leader["label"], "new_pct": leader["yes_price"],
+            "yes_token": leader["yes_token"],
+            "runner_up": runner_up["label"] if runner_up else "?",
+            "runner_up_pct": runner_up["yes_price"] if runner_up else 0,
+            "gap": round(gap, 4),
+        }
+
     def check(self, city, date, buckets):
         """buckets: [{"label", "yes_price", "yes_token"}, ...]. Returns a signal dict once a
         turnaround is confirmed, else None. The first call for a city+date only sets the baseline."""
@@ -80,22 +94,16 @@ class LeaderTracker:
                 if pend["scans_left"] > 0:
                     return None
                 del self.pending[k]
-                rec["leader"], rec["leader_pct"] = leader["label"], leader["yes_price"]
-                return {
-                    "city": city, "date": date,
-                    "prev_leader": pend["prev_leader"], "prev_pct": pend["prev_pct"],
-                    "new_leader": leader["label"], "new_pct": leader["yes_price"],
-                    "yes_token": leader["yes_token"],
-                    "runner_up": runner_up["label"] if runner_up else "?",
-                    "runner_up_pct": runner_up["yes_price"] if runner_up else 0,
-                    "gap": round(gap, 4),
-                }
+                return self._signal(rec, city, date, leader, runner_up, gap,
+                                    pend["prev_leader"], pend["prev_pct"])
 
         if leader["label"] == rec["leader"]:
             rec["leader_pct"] = leader["yes_price"]
             return None
         if gap < MIN_GAP:
             return None                        # too close to call; keep the old leader
+        if CONFIRM_SCANS <= 0:
+            return self._signal(rec, city, date, leader, runner_up, gap, rec["leader"], rec["leader_pct"])
         self.pending[k] = {
             "bucket": leader["label"], "price": leader["yes_price"],
             "scans_left": CONFIRM_SCANS,
