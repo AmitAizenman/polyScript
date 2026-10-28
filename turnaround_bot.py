@@ -20,6 +20,8 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+import requests
+
 import constants
 import trade_log
 from polymarket import PublicClient
@@ -28,7 +30,7 @@ from util.cities import CITIES
 from util.telegram_notifier import notify_sync
 from util.token_getter import fetch_resolution, fetch_tokens
 from turnaround import (
-    BET_USD, LeaderTracker, book_check, in_watch_window, sell_target,
+    BET_USD, WIDE_SPREAD, LeaderTracker, book_check, book_price, in_watch_window, sell_target,
 )
 
 POLL_INTERVAL = 3            # seconds between scan cycles
@@ -119,6 +121,17 @@ def save_state(state, tracker):
     tmp.replace(STATE_PATH)
 
 
+def fetch_book_prices(tokens, chunk=200):
+    """{token: (mid, spread)} for the tokens whose live book gives a price, via the batched /books."""
+    prices = {}
+    for i in range(0, len(tokens), chunk):
+        resp = requests.post(f"{constants.HOST}/books", json=[{"token_id": t} for t in tokens[i:i + chunk]], timeout=15)
+        resp.raise_for_status()
+        for b in resp.json():
+            prices[b["asset_id"]] = book_price(b.get("bids", []), b.get("asks", []))
+    return prices
+
+
 def get_book(token_id):
     with PublicClient() as c:
         return c.get_order_book(asset_id=token_id)
@@ -186,6 +199,8 @@ def handle_signal(sig, state, persist):
     trade = state["trades"].setdefault(key, {"attempts": 0})
     head = (f"🔄 {city} {date}: turnaround {sig['prev_leader']} ({sig['prev_pct']:.0%}) -> "
             f"{sig['new_leader']} ({sig['new_pct']:.0%}), gap {sig['gap']:.0%}")
+    if (sig.get("spread") or 0) > WIDE_SPREAD:
+        head += f" (thin book: spread {sig['spread']:.2f})"
     log(head)
     if trade.get("bought") or trade["attempts"] >= MAX_BUY_ATTEMPTS:
         return
@@ -298,13 +313,23 @@ def check_resolutions(state):
 def scan(tracker, state, pool):
     active = [c for c in CITIES if in_watch_window(c)]
     failed = []
-    for city, res in zip(active, pool.map(fetch_tokens, active)):
+    results = list(zip(active, pool.map(fetch_tokens, active)))
+    tokens = [b["yes_token"] for _, res in results if "error" not in res for b in res["buckets"] if b["yes_token"]]
+    try:   # Gamma's prices lag the real book, so only the book decides who leads: no book, no scan
+        prices = fetch_book_prices(tokens) if tokens else {}
+    except Exception as e:
+        log(f"order books: {type(e).__name__}: {e}")
+        alert_error("fetching order books", e)
+        return len(active)
+    for city, res in results:
         if "error" in res:
             log(f"{city}: {res['error']}")
             failed.append((city, res["error"]))
             if "429" in res["error"]:
                 time.sleep(5)
             continue
+        for b in res["buckets"]:
+            b["yes_price"], b["spread"] = prices.get(b["yes_token"], (None, None))
         try:  # one city's failure must not stop the others
             if not constants.LIVE_TRADING:
                 paper_sells(state, city, res["date"], res["buckets"])
