@@ -19,6 +19,7 @@ env:
   ARTIFACT_REPO: polyscript
   IMAGE_NAME: polyscript
   CONTAINER_NAME: polyscript
+  MEXICO_CONTAINER: polyscript-mexico
   VM_DIR: /opt/polyscript
 
 jobs:
@@ -83,7 +84,16 @@ jobs:
                 --env-file ${VM_DIR}/.env \
                 -v ${VM_DIR}/data:/app/data \
                 ${IMAGE}:latest
+              # Mexico METAR bot: same image and env file, its own container. Its live switch is MEXICO_METAR_LIVE
+              # (not LIVE_TRADING), so it is a dry run until that is set to 1 in the env file. It sends a Telegram message on start.
+              sudo docker stop --time 10 ${MEXICO_CONTAINER} 2>/dev/null || true
+              sudo docker rm ${MEXICO_CONTAINER} 2>/dev/null || true
+              sudo docker run -d --name ${MEXICO_CONTAINER} --restart unless-stopped \
+                --env-file ${VM_DIR}/.env \
+                -v ${VM_DIR}/data:/app/data \
+                ${IMAGE}:latest python -u mexico_metar_bot.py
               sudo docker image prune -f
               sleep 5
-              sudo docker ps --filter name=${CONTAINER_NAME} --format '{{.Names}}: {{.Status}}'
-              sudo docker logs --tail 15 ${CONTAINER_NAME}"
+              sudo docker ps --filter name=polyscript --format '{{.Names}}: {{.Status}}'
+              sudo docker logs --tail 15 ${CONTAINER_NAME}
+              sudo docker logs --tail 15 ${MEXICO_CONTAINER}"
