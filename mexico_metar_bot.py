@@ -1,7 +1,9 @@
-"""Mexico City METAR sniper: when MMMX reports 25 C or higher, buy $5 of that day's "25°C or higher" YES at once.
+"""Mexico City METAR sniper: when MMMX reports T C, buy $5 of NO on the exact "(T-1)°C" bucket of that day's market (if
+T-1 >= MIN_BUCKET_C). The day's high is already above that bucket, so its NO wins. Only that one bucket, and never an
+open-ended one ("27°C or higher", "18°C or below").
 
 Polls the allmetsat.com MMMX page every second. The market's tokens are looked up ahead of time and the order client
-is created at start, so a trigger only has to send the order. At most one buy per Mexico City date, remembered in
+is created at start, so a trigger only has to send the order. At most one buy per bucket per Mexico City date, remembered in
 data/ so a restart cannot buy twice. Dry run unless MEXICO_METAR_LIVE=1 (not LIVE_TRADING, which only controls
 turnaround_bot.py): a dry run does everything except the order and says so in Telegram. A Telegram message follows every attempt.
 
@@ -29,8 +31,7 @@ TZ = ZoneInfo("America/Mexico_City")
 URL = "https://en.allmetsat.com/metar-taf/north-america.php?icao=MMMX"
 HEADERS = {"User-Agent": "polyscripts-bot"}
 INTERVAL = 1
-THRESHOLD_C = 25
-BUCKET_PREFIX = "25°C"             # the market's label is "25°C or higher"
+MIN_BUCKET_C = 24                  # lowest exact bucket we buy NO on
 BET_USD = 5
 TOKEN_RETRY = 30                   # seconds between market lookups while the token is missing
 ALERT_FIRST, ALERT_EVERY = 30, 600  # consecutive poll failures before the first Telegram alert, then every N
@@ -83,45 +84,60 @@ def save_state(state):
     STATE_PATH.write_text(json.dumps(state, indent=2))
 
 
-def find_token(day):
-    """YES token of the "25°C or higher" bucket for a Mexico City date, or None."""
+EXACT_BUCKET = re.compile(r"(-?\d+)°C")      # "25°C", not "26°C or higher" / "18°C or below"
+
+
+def find_tokens(day):
+    """{N: NO token} of the exact "N°C" buckets with N >= MIN_BUCKET_C for a Mexico City date (empty on failure)."""
     data = fetch_tokens(CITY, day)
     if "error" in data:
         log(f"market lookup failed: {data['error']}")
-        return None
+        return {}
+    tokens = {}
     for b in data["buckets"]:
-        if b["label"].startswith(BUCKET_PREFIX) and b["yes_token"]:
-            return b["yes_token"]
-    log(f"no {BUCKET_PREFIX} bucket in {data['slug']}")
-    return None
+        m = EXACT_BUCKET.fullmatch(b["label"])
+        if m and b["no_token"] and int(m.group(1)) >= MIN_BUCKET_C:
+            tokens[int(m.group(1))] = b["no_token"]
+    if not tokens:
+        log(f"no exact bucket >= {MIN_BUCKET_C}°C in {data['slug']}")
+    return tokens
 
 
 def maybe_buy(raw, temp, obs, state, tokens):
-    """Buy once per date if this METAR is from today (Mexico City) and shows THRESHOLD_C or more. Returns the result or None."""
-    if temp is None or temp < THRESHOLD_C or obs is None:
-        return None
+    """Buy NO on the exact bucket one degree below this METAR's temperature, once per bucket and date, if the METAR is from today (Mexico City). Returns the results."""
+    if temp is None or obs is None:
+        return []
     day = str(obs.astimezone(TZ).date())
-    if day != str(datetime.now(TZ).date()) or day in state["bought"]:
-        return None
-    token = tokens.get(day)
-    if not token:
-        notify_background(f"⚠️ MMMX {temp}°C ({raw}) but no token for {day}: nothing bought")
-        log(f"trigger for {day} but no token cached")
-        return None
-    state["bought"][day] = {"metar": raw, "temp": temp, "ts": time.time()}      # recorded first: a crash must not rebuy
-    save_state(state)
-    if LIVE:
-        resp = auto_buyer.market_buy_fak(token, BET_USD)
-        summary = (f"spent ${resp.get('making_amount')}, got {resp.get('taking_amount')} shares, order {resp.get('orderID')}"
-                   if resp.get("success") else f"FAILED: {resp.get('errorMsg')}")
-    else:
-        resp, summary = {"success": None}, "dry run, no order placed"
-    state["bought"][day]["result"] = summary
-    save_state(state)
-    notify_background(f"🌡️ MMMX {temp}°C ≥ {THRESHOLD_C} ({'LIVE' if LIVE else 'DRY RUN'})\n"
-                      f"{raw}\nBuy ${BET_USD} {BUCKET_PREFIX} or higher YES: {summary}")
-    log(f"buy attempt for {day}: {summary}")
-    return resp
+    if day != str(datetime.now(TZ).date()):
+        return []
+    day_tokens = tokens.get(day, {})
+    n = temp - 1
+    due = [n] if n >= MIN_BUCKET_C and f"{day}:{n}" not in state["bought"] else []
+    if due and not day_tokens:
+        notify_background(f"⚠️ MMMX {temp}°C ({raw}) but no tokens for {day}: nothing bought")
+        log(f"METAR {temp} for {day} but no tokens cached")
+        return []
+    results = []
+    for n in due:
+        token = day_tokens.get(n)
+        if not token:
+            continue
+        key = f"{day}:{n}"
+        state["bought"][key] = {"metar": raw, "temp": temp, "ts": time.time()}      # recorded first: a crash must not rebuy
+        save_state(state)
+        if LIVE:
+            resp = auto_buyer.market_buy_fak(token, BET_USD)
+            summary = (f"spent ${resp.get('making_amount')}, got {resp.get('taking_amount')} shares, order {resp.get('orderID')}"
+                       if resp.get("success") else f"FAILED: {resp.get('errorMsg')}")
+        else:
+            resp, summary = {"success": None}, "dry run, no order placed"
+        state["bought"][key]["result"] = summary
+        save_state(state)
+        notify_background(f"🌡️ MMMX {temp}°C > {n} ({'LIVE' if LIVE else 'DRY RUN'})\n"
+                          f"{raw}\nBuy ${BET_USD} {n}°C NO: {summary}")
+        log(f"buy attempt for {key}: {summary}")
+        results.append(resp)
+    return results
 
 
 def main():
@@ -136,18 +152,19 @@ def main():
     session.headers.update(HEADERS)
     last, fails = None, 0
     mode = "LIVE" if LIVE else "DRY RUN"
-    log(f"mexico_metar_bot {mode}: ${BET_USD} on {BUCKET_PREFIX} or higher at >= {THRESHOLD_C} C")
-    notify_background(f"🚀 Mexico METAR bot started ({mode}): ${BET_USD} on {BUCKET_PREFIX} or higher when MMMX reads >= {THRESHOLD_C}°C")
+    rule = f"${BET_USD} of NO on the exact bucket one degree below the METAR temperature (from {MIN_BUCKET_C}°C up)"
+    log(f"mexico_metar_bot {mode}: {rule}")
+    notify_background(f"🚀 Mexico METAR bot started ({mode}): {rule}")
 
     while not stop.is_set():
         started = time.time()
         today = str(datetime.now(TZ).date())
-        if today not in tokens and today not in state["bought"] and started - last_lookup >= TOKEN_RETRY:
+        if today not in tokens and started - last_lookup >= TOKEN_RETRY:
             last_lookup = started
-            token = find_token(datetime.now(TZ).date())
-            if token:
-                tokens[today] = token
-                log(f"token cached for {today}")
+            found = find_tokens(datetime.now(TZ).date())
+            if found:
+                tokens[today] = found
+                log(f"tokens cached for {today}: buckets {sorted(found)}")
         try:
             raw, temp, obs = fetch_metar(session)
             if fails:
@@ -155,7 +172,7 @@ def main():
             fails = 0
             if raw != last:
                 last = raw
-                log(f"{raw}  (temp {temp})" + ("  <-- trigger" if temp is not None and temp >= THRESHOLD_C else ""))
+                log(f"{raw}  (temp {temp})" + ("  <-- trigger" if temp is not None and temp > MIN_BUCKET_C else ""))
             maybe_buy(raw, temp, obs, state, tokens)
         except Exception as e:
             fails += 1
