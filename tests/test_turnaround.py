@@ -394,7 +394,6 @@ def test_one_failing_city_does_not_stop_the_others(alerts, monkeypatch):
     monkeypatch.setattr(bot, "CITIES", ["tokyo", "seoul", "taipei"])
     monkeypatch.setattr(bot, "in_watch_window", lambda c: True)
     monkeypatch.setattr(bot, "fetch_tokens", lambda c: {"date": "2026-10-25", "buckets": book(0.2, 0.6)})
-    monkeypatch.setattr(bot, "fetch_book_prices", lambda tokens: {})
     seen = []
 
     class Tracker:
@@ -430,67 +429,3 @@ def test_one_failing_loop_step_does_not_skip_the_others(alerts):
     bot.step("scan", boom)
     bot.step("checking market resolutions", lambda: ran.append("resolutions"))
     assert ran == ["resolutions"] and "🚨 scan" in alerts[0]
-
-
-class SyncPool:
-    def map(self, fn, items):
-        return [fn(i) for i in items]
-
-
-def test_scan_ranks_by_the_book_not_gamma(alerts, monkeypatch):
-    monkeypatch.setattr(bot.constants, "LIVE_TRADING", False)
-    monkeypatch.setattr(bot, "CITIES", ["tokyo"])
-    monkeypatch.setattr(bot, "in_watch_window", lambda c: True)
-    monkeypatch.setattr(bot, "fetch_tokens", lambda c: {"date": "2026-10-25", "buckets": book(0.42, 0.50, 0.30)})   # Gamma: tok1 leads
-    monkeypatch.setattr(bot, "fetch_book_prices", lambda tokens: {"tok0": (0.90, 0.02), "tok1": (0.05, 0.02)})      # book: tok0 leads
-    seen = []
-
-    class Tracker:
-        def check(self, city, date, buckets):
-            seen.append({b["yes_token"]: (b["yes_price"], b["spread"]) for b in buckets})
-
-    bot.scan(Tracker(), {"trades": {}}, SyncPool())
-    assert seen == [{"tok0": (0.90, 0.02), "tok1": (0.05, 0.02), "tok2": (None, None)}]   # no book -> no price, never Gamma's
-
-
-def test_scan_skips_when_the_books_cannot_be_read(alerts, monkeypatch):
-    monkeypatch.setattr(bot, "CITIES", ["tokyo"])
-    monkeypatch.setattr(bot, "in_watch_window", lambda c: True)
-    monkeypatch.setattr(bot, "fetch_tokens", lambda c: {"date": "2026-10-25", "buckets": book(0.2, 0.6)})
-
-    def boom(tokens):
-        raise ValueError("books down")
-    monkeypatch.setattr(bot, "fetch_book_prices", boom)
-
-    bot.scan(None, {"trades": {}}, SyncPool())     # a tracker would crash on None: it must not be reached
-    assert len(alerts) == 1 and "order books" in alerts[0]
-
-
-def lv(*prices):
-    return [{"price": str(p), "size": "10"} for p in prices]
-
-
-def test_book_price_is_the_mid_and_the_spread():
-    price, spread = t.book_price(lv(0.60), lv(0.64))
-    assert price == pytest.approx(0.62) and spread == pytest.approx(0.04)
-
-
-def test_book_price_keeps_the_mid_of_a_wide_but_real_spread():
-    assert t.book_price(lv(0.71), lv(0.87))[0] == pytest.approx(0.79)          # istanbul, 16 cents wide
-
-
-def test_book_price_ignores_an_empty_or_settled_book():
-    assert t.book_price(lv(0.001), lv(0.999)) == (None, None)                  # 0.5 mid would look like a leader
-    assert t.book_price([], lv(0.99)) == (None, None)
-
-
-def test_book_price_without_asks_is_the_best_bid():
-    assert t.book_price(lv(0.30, 0.25), [])[0] == pytest.approx(0.30)
-
-
-def test_no_scans_signal_carries_the_leader_spread():
-    tr = t.LeaderTracker()
-    tr.check("nyc", "2026-10-25", book(0.6, 0.2))
-    new = book(0.2, 0.8)
-    new[1]["spread"] = 0.16
-    assert tr.check("nyc", "2026-10-25", new)["spread"] == 0.16

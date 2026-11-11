@@ -1,6 +1,6 @@
 """Turnaround detection for Polymarket daily-temperature markets.
 
-For each city and local date we track the leading bucket (highest YES price, from the live order book mid, never Gamma, whose prices lag). A turnaround is a
+For each city and local date we track the leading bucket (highest YES price). A turnaround is a
 different bucket taking over the lead while it leads the runner-up by at least MIN_GAP, and holding
 that lead for CONFIRM_SCANS further scans without its price dropping (0 = fire on first sight).
 Same rules as PolyKesef, except that CONFIRM_SCANS is 0 here.
@@ -19,8 +19,6 @@ MAX_YES_PRICE = 0.90           # skip when YES is above this: the +10% target wo
 BET_USD = 5.0
 PROFIT_TARGET = Decimal("1.10")
 MAX_SLIPPAGE = Decimal("0.03")   # buy price cap = live best ask + this
-MAX_BOOK_SPREAD = 0.50         # a book wider than this (0.001 / 0.999) is empty or settled: no price
-WIDE_SPREAD = 0.10             # leader spreads above this are flagged in the alert
 
 
 def local_now(city, now=None):
@@ -62,7 +60,7 @@ class LeaderTracker:
             "yes_token": leader["yes_token"],
             "runner_up": runner_up["label"] if runner_up else "?",
             "runner_up_pct": runner_up["yes_price"] if runner_up else 0,
-            "gap": round(gap, 4), "spread": leader.get("spread"),
+            "gap": round(gap, 4),
         }
 
     def check(self, city, date, buckets):
@@ -112,24 +110,6 @@ class LeaderTracker:
             "prev_leader": rec["leader"], "prev_pct": rec["leader_pct"],
         }
         return None
-
-
-def book_price(bids, asks):
-    """(price, spread) of a bucket's YES from its live book, for leader detection.
-
-    levels are dicts with "price". The price is the mid of best bid and best ask; a book with bids
-    but no asks (a near-certain bucket) is priced at its best bid. No bids, or a spread wider than
-    MAX_BOOK_SPREAD (empty or settled bucket), gives (None, None): it must not look like a leader.
-    """
-    if not bids:
-        return None, None
-    bid = max(float(b["price"]) for b in bids)
-    if not asks:
-        return bid, 0.0
-    ask = min(float(a["price"]) for a in asks)
-    if ask - bid > MAX_BOOK_SPREAD:
-        return None, None
-    return (bid + ask) / 2, ask - bid
 
 
 def book_check(asks, bet_usd=BET_USD):
