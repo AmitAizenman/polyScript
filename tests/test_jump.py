@@ -62,3 +62,30 @@ def test_jump_cities_are_known_cities():
     from util.cities import CITIES, CITY_TIMEZONES
     assert jump_bot.JUMP_CITIES == ["madrid", "seattle", "munich"]
     assert all(c in CITIES and c in CITY_TIMEZONES for c in jump_bot.JUMP_CITIES)
+
+
+def test_skipped_jump_is_sent_to_telegram(monkeypatch):
+    import jump_bot
+    sent = []
+    monkeypatch.setattr(jump_bot, "notify_sync", sent.append)
+    state = {"trades": {}}
+    jmp = {"from": 0.015, "to": 0.79, "secs": 10}
+    jump_bot.handle_jump(state, "munich|2026-11-11", "13°C", "tok", [(0.96, 2), (0.97, 10)], jmp)
+    assert len(sent) == 1 and "skipped" in sent[0] and "above max" in sent[0]
+    assert state["trades"] == {}
+
+
+def test_alert_error_is_rate_limited_and_redacts(monkeypatch):
+    import jump_bot
+    sent = []
+    monkeypatch.setattr(jump_bot, "notify_sync", sent.append)
+    monkeypatch.setattr(jump_bot, "_last_alert", {})
+    monkeypatch.setattr(jump_bot, "_suppressed", {})
+    fake_key = "0x" + "ab" * 32      # obviously fake
+    jump_bot.alert_error("polling order books", ValueError(f"bad {fake_key}"))
+    jump_bot.alert_error("polling order books", ValueError("again"))
+    jump_bot.alert_error("polling order books", ValueError("again"))
+    assert len(sent) == 1 and fake_key not in sent[0] and "<redacted>" in sent[0]
+    jump_bot._last_alert["polling order books"] -= jump_bot.ALERT_COOLDOWN + 1
+    jump_bot.alert_error("polling order books", ValueError("later"))
+    assert len(sent) == 2 and "2 similar alerts suppressed" in sent[1]
