@@ -23,7 +23,7 @@ from pathlib import Path
 import constants
 import trade_log
 from polymarket import PublicClient
-from util import auto_buyer
+from util import auto_buyer, feature_flags
 from util.cities import CITIES
 from util.telegram_notifier import notify_sync
 from util.token_getter import fetch_resolution, fetch_tokens
@@ -368,6 +368,8 @@ def request_stop(signum, frame):
 
 
 def main():
+    if not feature_flags.is_enabled(feature_flags.TURNAROUND_BOT, default=True):
+        return feature_flags.idle_until_stopped(feature_flags.TURNAROUND_BOT, log)
     setup_file_logging()
     if constants.LIVE_TRADING:
         constants.validate_trading_config()

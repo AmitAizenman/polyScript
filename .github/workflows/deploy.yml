@@ -20,6 +20,7 @@ env:
   IMAGE_NAME: polyscript
   CONTAINER_NAME: polyscript
   MEXICO_CONTAINER: polyscript-mexico
+  JUMP_CONTAINER: polyscript-jump
   VM_DIR: /opt/polyscript
 
 jobs:
@@ -92,8 +93,17 @@ jobs:
                 --env-file ${VM_DIR}/.env \
                 -v ${VM_DIR}/data:/app/data \
                 ${IMAGE}:latest python -u mexico_metar_bot.py
+              # Jump bot (paper trading only): same image and env file, its own container. It idles unless
+              # JUMP_BOT_ENABLED=1 is set in the env file (TURNAROUND_BOT_ENABLED=0 likewise idles the main bot).
+              sudo docker stop --time 10 ${JUMP_CONTAINER} 2>/dev/null || true
+              sudo docker rm ${JUMP_CONTAINER} 2>/dev/null || true
+              sudo docker run -d --name ${JUMP_CONTAINER} --restart unless-stopped \
+                --env-file ${VM_DIR}/.env \
+                -v ${VM_DIR}/data:/app/data \
+                ${IMAGE}:latest python -u jump_bot.py
               sudo docker image prune -f
               sleep 5
               sudo docker ps --filter name=polyscript --format '{{.Names}}: {{.Status}}'
               sudo docker logs --tail 15 ${CONTAINER_NAME}
-              sudo docker logs --tail 15 ${MEXICO_CONTAINER}"
+              sudo docker logs --tail 15 ${MEXICO_CONTAINER}
+              sudo docker logs --tail 15 ${JUMP_CONTAINER}"
