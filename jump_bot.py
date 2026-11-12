@@ -6,9 +6,11 @@ Run:  python jump_bot.py
 """
 import csv
 import json
+import re
 import signal
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
@@ -34,13 +36,53 @@ JUMP_CITIES = ["madrid", "seattle", "munich"]   # only these are watched for now
 BACKOFF = 5                 # seconds to wait after a rate limit / failed poll
 STATE_PATH = Path(__file__).parent / "data" / "state_jump_dry.json"
 TRADES_PATH = Path(__file__).parent / "data" / "trades_jump.csv"
+COOLDOWN_PATH = Path(__file__).parent / "data" / "alert_cooldown_jump.json"   # crash alerts survive restarts
+ALERT_COOLDOWN = 600         # seconds: the same alert is sent at most this often
 D = Decimal
 stop_requested = False
 _local = threading.local()
+_last_alert = {}             # where -> time of the last Telegram alert
+_suppressed = {}             # where -> alerts skipped since then
+_SECRET = re.compile(r"0x[0-9a-fA-F]{64}|\d{8,}:AA[\w-]{30,}")   # private keys, bot tokens
 
 
 def log(msg):
     print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def redact(text):
+    return _SECRET.sub("<redacted>", text)
+
+
+def alert_error(where, exc=None, detail="", cooldown=ALERT_COOLDOWN, persist=False):
+    """Telegram an error, at most once per cooldown per `where`: a loop that fails every second would
+    otherwise message every second. persist=True keeps the cooldown across restarts (crash loops)."""
+    now = time.time()
+    if persist:
+        try:
+            _last_alert.update(json.loads(COOLDOWN_PATH.read_text()))
+        except (OSError, ValueError):
+            pass
+    if now - _last_alert.get(where, 0) < cooldown:
+        _suppressed[where] = _suppressed.get(where, 0) + 1
+        return
+    lines = [f"🚨 jump bot: {where} (DRY RUN)"]
+    if exc is not None:
+        lines.append(f"{type(exc).__name__}: {exc}")
+        frames = traceback.extract_tb(exc.__traceback__)[-3:]
+        lines += [f"  at {Path(f.filename).name}:{f.lineno} in {f.name}" for f in frames]
+    if detail:
+        lines.append(detail)
+    if _suppressed.get(where):
+        lines.append(f"(+{_suppressed.pop(where)} similar alerts suppressed)")
+    notify_sync(redact("\n".join(lines))[:1500])
+    _last_alert[where] = now
+    if persist:
+        try:
+            COOLDOWN_PATH.parent.mkdir(exist_ok=True)
+            COOLDOWN_PATH.write_text(json.dumps(_last_alert))
+        except OSError:
+            pass
 
 
 def load_state():
@@ -134,7 +176,8 @@ def handle_jump(state, key, label, token, asks, jmp):
         return
     plan = jump.plan_buy(asks)
     if not plan["ok"]:
-        log(f"{head}: skipped, {plan['reason']}")   # logged only: telegram would be noise
+        log(f"{head}: skipped, {plan['reason']}")
+        notify_sync(f"⚡⏭ JUMP {head}\nskipped: {plan['reason']}")
         return
     state["trades"][key] = trade = {
         "bucket": label, "token": token, "status": "open", "shares": str(plan["shares"]),
@@ -207,13 +250,20 @@ def main():
                 save_state(state)
             except requests.HTTPError as e:
                 log(f"poll failed: {e}")
+                alert_error("polling order books", e)
                 time.sleep(BACKOFF if e.response is not None and e.response.status_code == 429 else 1)
             except Exception as e:
                 log(f"poll failed: {type(e).__name__}: {e}")
+                alert_error("poll loop error", e)
                 time.sleep(BACKOFF)
             time.sleep(max(0.0, POLL_INTERVAL - (time.time() - started)))
     log("stopped")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        log(f"FATAL: {type(e).__name__}: {e}")
+        alert_error("FATAL: bot crashed and stopped", e, persist=True)   # docker restarts it; don't spam a crash loop
+        raise
