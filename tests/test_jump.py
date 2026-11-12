@@ -55,3 +55,10 @@ def test_plan_buy_thin_book():
 
 def test_plan_buy_no_asks():
     assert not jump.plan_buy([])["ok"]
+
+
+def test_jump_cities_are_known_cities():
+    import jump_bot
+    from util.cities import CITIES, CITY_TIMEZONES
+    assert jump_bot.JUMP_CITIES == ["madrid", "seattle", "munich"]
+    assert all(c in CITIES and c in CITY_TIMEZONES for c in jump_bot.JUMP_CITIES)
